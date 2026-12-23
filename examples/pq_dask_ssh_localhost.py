@@ -61,7 +61,10 @@ if __name__ == "__main__":
             k = dask_pilot.submit_task(pennylane_quantum_circuit, task_name=f"task_pennylane-{i}")
             tasks.append(k)
 
-        dask_pilot.wait_tasks(tasks)        
+        dask_pilot.wait_tasks(tasks)
+        # result() raises if the task failed
+        for task in tasks:
+            print(task.result())
     finally:
         if dask_pilot:
             dask_pilot.cancel()

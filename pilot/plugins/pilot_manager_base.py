@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import time
 from urllib.parse import urlparse
 import uuid
@@ -106,7 +107,7 @@ class PilotManager:
         return js
     
     def _get_pilot_saga_job_executable(self):
-        return "python"
+        return sys.executable
         
     def _stop_existing_processes(self, process_name):
         # Find the process IDs of all running dask-scheduler processes

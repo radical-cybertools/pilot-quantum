@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 from urllib.parse import urlparse
 
@@ -14,6 +15,7 @@ import subprocess
 class DaskManager(PilotManager):
     def __init__(self, working_directory):
         super().__init__(working_directory=working_directory, execution_engine=ExecutionEngine.DASK)
+        self._clients = []
 
     def start_scheduler(self):
         # Stop any existing Dask workers
@@ -29,9 +31,12 @@ class DaskManager(PilotManager):
         self._stop_existing_processes('dask scheduler')
 
         # Start a new Dask scheduler in the background
+        dask_bin = os.path.join(os.path.dirname(sys.executable), "dask")
+        if not os.path.exists(dask_bin):
+            dask_bin = "dask"
         log_file = os.path.join(self.working_directory, 'dask_scheduler.log')
         with open(log_file, 'w') as f:
-            process = subprocess.Popen(['dask', 'scheduler'], stdout=f, stderr=subprocess.STDOUT)
+            process = subprocess.Popen([dask_bin, 'scheduler'], stdout=f, stderr=subprocess.STDOUT)
 
         
         # Wait and read the log file to get the scheduler address
@@ -139,10 +144,22 @@ class DaskManager(PilotManager):
         details = self.get_config_data()
         if details:
             self.logger.info("Connect to Dask: %s" % details["master_url"])
-            return distributed.Client(details["master_url"])
+            client = distributed.Client(details["master_url"])
+            self._clients.append(client)
+            return client
         return None
 
+    def _close_clients(self):
+        while self._clients:
+            client = self._clients.pop()
+            try:
+                client.close()
+            except Exception as e:
+                self.logger.warning(f"Failed to close Dask client: {e}")
+
     def cancel(self):
+        # Clients still connected when the scheduler is killed log reconnect errors
+        self._close_clients()
         super().cancel()
         self._stop_existing_processes('dask worker')
         self._stop_existing_processes('dask scheduler')

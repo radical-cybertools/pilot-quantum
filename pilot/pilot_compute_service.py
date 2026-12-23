@@ -105,11 +105,13 @@ class PilotComputeBase:
                 
                 task_execution_start_time = time.time()
                 result = None
+                error = None
                 
                 try:
                     result = func(*args, **kwargs)
                     task_metrics["status"] = "SUCCESS"
                 except Exception as e:
+                    error = e
                     task_metrics["status"] = "FAILED"
                     task_metrics["error_msg"] = str(e)
                     
@@ -123,6 +125,10 @@ class PilotComputeBase:
                     with open(metrics_fn, 'a', newline='') as csvfile:
                         writer = csv.DictWriter(csvfile, fieldnames=SORTED_METRICS_FIELDS)
                         writer.writerow(task_metrics)
+
+                # Raise only after the failure is recorded, so result() reports it
+                if error is not None:
+                    raise error
 
                 return result             
             

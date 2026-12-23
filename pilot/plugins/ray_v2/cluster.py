@@ -2,15 +2,29 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 from urllib.parse import urlparse
 
 import ray
+from ray._private import ray_constants
 
 from pilot.pilot_enums_exceptions import ExecutionEngine
 from pilot.plugins.pilot_manager_base import PilotManager
 from pilot.util.ssh_utils import execute_ssh_command, execute_ssh_command_as_daemon, get_localhost
 import subprocess
+
+# When the driver runs under `uv run`, Ray starts its workers with `uv run` too. That fails
+# if uv isn't on the worker's PATH, and otherwise builds a new environment without optional
+# extras. Pilot workers should use the environment Ray was started from, unless the user
+# opts in. Ray reads the variable at import, so its loaded value has to be updated as well.
+os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
+ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = ray_constants.env_bool("RAY_ENABLE_UV_RUN_RUNTIME_ENV", True)
+
+
+def _ray_executable():
+    ray_bin = os.path.join(os.path.dirname(sys.executable), "ray")
+    return ray_bin if os.path.exists(ray_bin) else "ray"
 
 
 class RayManager(PilotManager):
@@ -20,7 +34,7 @@ class RayManager(PilotManager):
 
     def stop_ray(self):
         # Stop the Ray scheduler
-        process = subprocess.Popen(['ray', 'stop'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen([_ray_executable(), 'stop'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         _, stderr = process.communicate()
         return_code = process.returncode
         
@@ -43,7 +57,7 @@ class RayManager(PilotManager):
         
         host_node_ip_address = get_localhost()    
         with open(log_file, 'w') as f:
-            process = subprocess.Popen(['ray', 'start', '--head', f"--node-ip-address={host_node_ip_address}", "--num-cpus=0", "--num-gpus=0"], stdout=f, stderr=subprocess.STDOUT)
+            process = subprocess.Popen([_ray_executable(), 'start', '--head', f"--node-ip-address={host_node_ip_address}", "--num-cpus=0", "--num-gpus=0"], stdout=f, stderr=subprocess.STDOUT)
                       
         # Check the status of the process
         process_status = process.poll()
@@ -146,6 +160,7 @@ class RayManager(PilotManager):
         ray.shutdown()
         self.stop_ray()
         super().cancel()
+        self._stop_existing_processes("pilot.plugins.ray_v2.agent")
         
 
     def wait_tasks(self, tasks):
@@ -166,9 +181,8 @@ class RayManager(PilotManager):
         try:                                                   
             return ray.get(tasks)
         except Exception as e:
-            self.logger.error(f"Error getting results: {e}")                
-        
-        return None
+            self.logger.error(f"Error getting results: {e}")
+            raise
                 
 
 

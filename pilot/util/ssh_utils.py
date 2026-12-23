@@ -5,13 +5,23 @@ import subprocess
 
 
 def get_localhost():
-    host_node_ip_address = "127.0.0.1"
+    """Return an IP address of this machine that other nodes can reach, or 127.0.0.1 if there is none."""
     try:
         host_node_ip_address = socket.gethostbyname(socket.gethostname())
-    except:
-        print("Failed to get node IP address. Using default 127.0.0.1")  
-          
-    return host_node_ip_address
+        if not host_node_ip_address.startswith("127."):
+            return host_node_ip_address
+    except OSError:
+        pass
+
+    # The hostname doesn't resolve, or only to loopback, which Ray workers can't join.
+    # Connecting a UDP socket sends no traffic, but selects the outbound interface.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 53))
+            return s.getsockname()[0]
+    except OSError:
+        print("Failed to get node IP address. Using default 127.0.0.1")
+        return "127.0.0.1"
 
 
 def execute_local_process(command, working_directory=os.getcwd(), job_output=None, job_error=None) -> object:

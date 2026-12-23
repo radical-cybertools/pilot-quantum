@@ -1,6 +1,8 @@
 import csv
 import json
 import os
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,10 +10,23 @@ import ray
 
 from conftest import LocalPilotCompute
 from pilot.pilot_enums_exceptions import ExecutionEngine
+from pilot.plugins.ray_v2.agent import RayPilotAgent
 from pilot.plugins.ray_v2.cluster import RayManager
 
 
 # --------------------------------------------------------------------------- unit
+
+
+@pytest.mark.parametrize("value, enabled", [(None, "False"), ("1", "True")])
+def test_uv_run_workers_disabled_unless_requested(value, enabled):
+    env = {k: v for k, v in os.environ.items() if k != "RAY_ENABLE_UV_RUN_RUNTIME_ENV"}
+    if value is not None:
+        env["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] = value
+    # Import ray first, as the examples do
+    code = ("import ray, pilot.plugins.ray_v2.cluster; from ray._private import ray_constants; "
+            "print(ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV)")
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.split()[-1] == enabled
 
 
 def test_stop_ray_success(workdir):
@@ -21,7 +36,8 @@ def test_stop_ray_success(workdir):
         popen.return_value.returncode = 0
         mgr.stop_ray()
         popen.assert_called_once()
-        assert popen.call_args.args[0] == ["ray", "stop"]
+        cmd = popen.call_args.args[0]
+        assert [os.path.basename(cmd[0]), *cmd[1:]] == ["ray", "stop"]
 
 
 def test_stop_ray_failure_raises(workdir):
@@ -31,6 +47,23 @@ def test_stop_ray_failure_raises(workdir):
         popen.return_value.returncode = 1
         with pytest.raises(RuntimeError, match="boom"):
             mgr.stop_ray()
+
+
+def test_agent_stops_ray_on_local_and_remote_nodes(workdir):
+    with patch.object(RayPilotAgent, "get_nodelist_from_resourcemanager",
+                      return_value=["localhost", "node1"]):
+        agent = RayPilotAgent(workdir, "scheduler", "worker_config.json", "p1")
+    with patch("pilot.plugins.ray_v2.agent.execute_local_process") as local, \
+         patch("pilot.util.ssh_utils.subprocess.Popen") as popen:
+        agent.stop_workers()
+
+    local.assert_called_once()
+    assert local.call_args.args[0].endswith("ray stop")
+    popen.assert_called_once()
+    ssh_command = popen.call_args.args[0]
+    assert " -l " not in ssh_command
+    assert "node1 -t" in ssh_command
+    assert "ray stop" in ssh_command
 
 
 def test_start_scheduler_writes_info_file(workdir):
@@ -48,7 +81,7 @@ def test_start_scheduler_writes_info_file(workdir):
         mgr.start_scheduler()
 
     cmd = popen.call_args.args[0]
-    assert cmd[:3] == ["ray", "start", "--head"]
+    assert [os.path.basename(cmd[0]), *cmd[1:3]] == ["ray", "start", "--head"]
     assert f"--node-ip-address={ip}" in cmd
     with open(mgr.scheduler_info_file) as f:
         info = json.load(f)
@@ -125,7 +158,9 @@ def test_ray_failure_recorded_in_metrics(ray_local, workdir):
     pcs = LocalPilotCompute(ExecutionEngine.RAY, workdir, ray_local, RayManager(workdir))
     ok = pcs.submit_task(square, 3, task_name="ok")
     bad = pcs.submit_task(fail, task_name="bad")
-    assert pcs.get_results([ok, bad]) == [9, None]
+    assert pcs.get_results([ok]) == [9]
+    with pytest.raises(ValueError, match="expected failure"):
+        pcs.get_results([ok, bad])
 
     with open(os.path.join(workdir, "metrics.csv")) as f:
         rows = {r["task_id"]: r for r in csv.DictReader(f)}

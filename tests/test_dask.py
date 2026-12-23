@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import shlex
 from unittest.mock import MagicMock, patch
 
 import distributed
@@ -9,6 +10,7 @@ from distributed import Client, Future, LocalCluster
 
 from conftest import LocalPilotCompute
 from pilot.pilot_enums_exceptions import ExecutionEngine
+from pilot.plugins.dask_v2.agent import DaskPilotAgent
 from pilot.plugins.dask_v2.cluster import DaskManager
 
 
@@ -28,7 +30,8 @@ def test_start_scheduler_parses_address(workdir):
          patch("subprocess.Popen", side_effect=fake_popen) as popen:
         mgr.start_scheduler()
 
-    assert popen.call_args.args[0] == ["dask", "scheduler"]
+    cmd = popen.call_args.args[0]
+    assert [os.path.basename(cmd[0]), *cmd[1:]] == ["dask", "scheduler"]
     assert os.path.exists(log_file)
     with open(mgr.scheduler_info_file) as f:
         assert json.load(f) == {"agent_scheduler_address": "tcp://10.0.0.7:8786"}
@@ -48,6 +51,31 @@ def test_worker_config_and_agent_args(workdir):
     args = mgr._get_saga_job_arguments()
     assert args[:2] == ["-m", "pilot.plugins.dask_v2.agent"]
     assert args[args.index("-n") + 1] == "d1"
+
+
+def test_agent_launches_local_and_remote_workers(workdir):
+    mgr = DaskManager(workdir)
+    mgr._setup_pilot_job({"name": "d1", "cores_per_node": 2, "gpus_per_node": 1})
+    with open(mgr.scheduler_info_file, "w") as f:
+        json.dump({"agent_scheduler_address": "tcp://10.0.0.7:8786"}, f)
+
+    with patch.object(DaskPilotAgent, "get_nodelist_from_resourcemanager",
+                      return_value=["localhost", "node1"]):
+        agent = DaskPilotAgent(workdir, mgr.scheduler_info_file, mgr.worker_config_file, "d1")
+    with patch("pilot.plugins.dask_v2.agent.subprocess.Popen") as popen:
+        agent.start_workers()
+
+    def worker_args(name):
+        return ["worker", "tcp://10.0.0.7:8786", "--nthreads=2", "--resources=CPU=2 GPU=1", f"--name={name}"]
+
+    local, remote = [call.args[0] for call in popen.call_args_list]
+    assert local[1:] == worker_args("d1-0")
+
+    # Undo the two levels of shell parsing (login shell, then bash -c)
+    assert remote[0] == "ssh" and remote[-2] == "node1"
+    shell = shlex.split(remote[-1])
+    assert shell[:2] == ["bash", "-ic"]
+    assert shlex.split(shell[2])[1:] == worker_args("d1-1")
 
 
 # ------------------------------------------------------------------ integration
@@ -98,7 +126,8 @@ def test_dask_run_and_failure_metrics(dask_client, workdir):
         assert pcs.run(square, 4) == 16
         bad = pcs.submit_task(fail, task_name="bad")
     distributed.wait([bad])
-    assert bad.result() is None
+    with pytest.raises(ValueError, match="expected failure"):
+        bad.result()
 
     with open(os.path.join(workdir, "metrics.csv")) as f:
         rows = {r["task_id"]: r for r in csv.DictReader(f)}

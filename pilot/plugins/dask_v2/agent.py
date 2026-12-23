@@ -1,15 +1,17 @@
 #!/usr/bin/env python
 import logging
 import os
+import shlex
 import signal
 import subprocess
+import sys
 import time
 from optparse import OptionParser
 
 from pilot.plugins.pilot_agent_base import PilotAgent
-from pilot.util.ssh_utils import execute_local_process, execute_ssh_command, get_localhost
 
 STOP=False
+LOCAL_NODES = ("localhost", "127.0.0.1")
 
 
 
@@ -30,29 +32,49 @@ class DaskPilotAgent(PilotAgent):
     def __init__(self, working_directory, scheduler_file_path, worker_config_file, worker_name):
         super().__init__(working_directory, scheduler_file_path, worker_config_file, worker_name)
         self.worker_nodes = self.get_nodelist_from_resourcemanager()
-                  
+        self.local_processes = []
+
+    def get_worker_command(self, worker_name):
+        worker_config = self.get_worker_config_json()
+        dask_bin = os.path.join(os.path.dirname(sys.executable), "dask")
+        if not os.path.exists(dask_bin):
+            dask_bin = "dask"
+        return [
+            dask_bin, "worker", self.get_scheduler_address(),
+            f"--nthreads={worker_config['cores_per_node']}",
+            f"--resources=CPU={worker_config['cores_per_node']} GPU={worker_config['gpus_per_node']}",
+            f"--name={worker_name}",
+        ]
 
     def start_workers(self):
-        for node in self.worker_nodes:                        
-            # read worker config file
-            worker_config = self.get_worker_config_json()
-            scheduler_address = self.get_scheduler_address()
-            
-            # Start Dask on the node
-            command = f"dask worker {scheduler_address} " \
-                      f" --resources=\'CPU={worker_config['cores_per_node']} GPU={worker_config['gpus_per_node']}\'" \
-                      f" --name={self.worker_name}"                      
-                    
-            host_node_ip_address = get_localhost()
-            if scheduler_address.startswith(host_node_ip_address):
-                status = execute_local_process(command, working_directory=self.working_directory)
-            else:                    
-                status = execute_ssh_command(host=node, command=command, working_directory=self.working_directory)
-            
-            self.logger.info(f"Dask started on {node} with command {command} and status {status}")
-        
+        for i, node in enumerate(self.worker_nodes):
+            # Dask requires unique worker names. Tasks are matched to pilots by name prefix.
+            command = self.get_worker_command(f"{self.worker_name}-{i}")
+
+            # Workers run in the foreground, so don't wait for them to exit
+            if node in LOCAL_NODES:
+                process = subprocess.Popen(command, cwd=self.working_directory)
+                self.local_processes.append(process)
+            else:
+                remote_command = shlex.join(["bash", "-ic", shlex.join(command)])
+                process = subprocess.Popen(
+                    ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "BatchMode=yes", "-t", node, remote_command],
+                    cwd=self.working_directory)
+
+            self.logger.info(f"Dask worker launched on {node} with command {shlex.join(command)} (pid {process.pid})")
+
     def stop_workers(self):
+        for process in self.local_processes:
+            process.terminate()
+        for process in self.local_processes:
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
         for node in self.worker_nodes:
+            if node in LOCAL_NODES:
+                continue
             try:
                 # SSH into the node and find Dask processes
                 ssh_command = f"ssh {node} 'pgrep -f \"dask (scheduler|worker|cuda)\"'"

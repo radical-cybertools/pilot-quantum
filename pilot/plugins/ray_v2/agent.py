@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 import time
 from optparse import OptionParser
 import concurrent.futures
@@ -11,6 +12,7 @@ from pilot.plugins.pilot_agent_base import PilotAgent
 from pilot.util.ssh_utils import execute_local_process, execute_ssh_command, get_localhost
 
 STOP=False
+LOCAL_NODES = ("localhost", "127.0.0.1")
 
 
 
@@ -57,8 +59,11 @@ class RayPilotAgent(PilotAgent):
         if ray_override_resources:
             override_env = f"export RAY_OVERRIDE_RESOURCES='{ray_override_resources}'; "
         
+        ray_bin = os.path.join(os.path.dirname(sys.executable), "ray")
+        if not os.path.exists(ray_bin):
+            ray_bin = "ray"
         command = f"{cuda_env}{override_env}export RAY_ENABLE_WINDOWS_OR_OSX_CLUSTER=1; " \
-                f"ray start --address {scheduler_address} " \
+                f"{ray_bin} start --address {scheduler_address} " \
                 f"--num-cpus={worker_config['cores_per_node']} " \
                 f"--num-gpus={worker_config['gpus_per_node']}"
         
@@ -85,8 +90,15 @@ class RayPilotAgent(PilotAgent):
                 executor.submit(self.start_ray, node)
                 
     def stop_workers(self):
+        ray_bin = os.path.join(os.path.dirname(sys.executable), "ray")
+        if not os.path.exists(ray_bin):
+            ray_bin = "ray"
         for node in self.worker_nodes:
-            status = execute_ssh_command(node, "ray stop")
+            command = f"{ray_bin} stop"
+            if node in LOCAL_NODES:
+                status = execute_local_process(command, working_directory=self.working_directory)
+            else:
+                status = execute_ssh_command(host=node, command=command, working_directory=self.working_directory)
             self.logger.info(f"Ray stopped on {node} with status {status}")
             
 
