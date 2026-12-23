@@ -130,7 +130,7 @@ class DaskManager(PilotManager):
                     else:
                         self.logger.info(f"Dask cluster is still initializing. Waiting... {scheduler_info}")
                 except IOError as e:
-                    self.logger.warning("Dask Client Connect Attempt {} failed".format(i))
+                    self.logger.warning(f"Dask Client Connect Attempt failed: {e}")
 
             time.sleep(5)
 

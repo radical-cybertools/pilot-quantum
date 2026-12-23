@@ -19,8 +19,8 @@ Create a virtual environment and install dependencies:
 
 ```bash
 # Install uv if not already installed
-# Create virtual environment
-uv venv .venv
+# Create a Python 3.12 virtual environment (uv-managed interpreter)
+uv venv --python 3.12 .venv
 
 # Activate the environment
 source .venv/bin/activate  # On Linux/Mac
@@ -34,8 +34,8 @@ uv pip install -e .
 ### Using standard venv and pip
 
 ```bash
-# Create virtual environment
-python3 -m venv .venv
+# Create virtual environment (Python 3.12)
+python3.12 -m venv .venv
 
 # Activate the environment
 source .venv/bin/activate  # On Linux/Mac
@@ -54,6 +54,12 @@ uv pip install -e ".[dev]"
 
 # With pip
 pip install -e ".[dev]"
+```
+
+Run the test suite (unit tests plus local Ray and Dask integration tests):
+
+```bash
+pytest
 ```
 
 ### Optional: PennyLane Examples

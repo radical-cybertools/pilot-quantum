@@ -71,7 +71,7 @@ class RayManager(PilotManager):
         if scheduler_address is None:
             raise RuntimeError("Failed to start Ray scheduler")
         
-        if not scheduler_address is host_node_ip_address:
+        if scheduler_address != host_node_ip_address:
             raise RuntimeError("Node Ip address and Ray scheduler address mismatch")
         
         print(f"Scheduler started at {scheduler_address}")

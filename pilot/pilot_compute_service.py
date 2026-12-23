@@ -85,7 +85,7 @@ class PilotComputeBase:
             if kwargs.get("task_name"):
                 del kwargs["task_name"]
 
-            if not self.client:
+            if self.client is None:
                 self.client = self.get_client()
 
             if self.client is None:
@@ -131,7 +131,7 @@ class PilotComputeBase:
                 if pilot_scheduled != 'ANY':
                     # find all the wokers in the pilot
                     workers = self.client.scheduler_info()['workers']
-                    pilot_workers = [workers[worker]['name'] for worker in workers if workers[worker]['name'].startswith(pilot_scheduled)]                    
+                    pilot_workers = [workers[worker]['name'] for worker in workers if str(workers[worker]['name']).startswith(pilot_scheduled)]                    
                     task_future = self.client.submit(task_func, self.metrics_file_name, *args, **kwargs, workers=pilot_workers)
                 else:                
                     task_future = self.client.submit(task_func, self.metrics_file_name, *args, **kwargs)
@@ -161,7 +161,7 @@ class PilotComputeBase:
         return wrapper
 
     def run(self, func, *args, **kwargs):
-        if not self.client:
+        if self.client is None:
             self.client = self.get_client()
 
         if self.client is None:
